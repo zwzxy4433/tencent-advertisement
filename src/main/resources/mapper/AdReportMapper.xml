@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zwz.tencentadvertisement.mapper.AdReportMapper">
+
+    <select id="selectAccountDailyPerformance"
+            resultType="com.zwz.tencentadvertisement.domain.dto.AccountDailyPerformanceDTO">
+        WITH daily_base AS (
+            SELECT
+                stat_date,
+                account_id,
+                cost,
+                view_count,
+                click_count,
+                register_count,
+                CASE
+                    WHEN view_count &gt; 0 THEN ROUND(click_count / view_count, 6)
+                    ELSE 0
+                END AS ctr,
+                CASE
+                    WHEN click_count &gt; 0 THEN ROUND(register_count / click_count, 6)
+                    ELSE 0
+                END AS cvr
+            FROM ad_account_daily_stats
+            WHERE stat_date &gt;= CURDATE() - INTERVAL 30 DAY
+        ),
+        daily_total AS (
+            SELECT stat_date, SUM(cost) AS total_cost
+            FROM daily_base
+            GROUP BY stat_date
+        ),
+        low_cvr_cost AS (
+            SELECT stat_date, SUM(cost) AS low_cvr_cost
+            FROM daily_base
+            WHERE register_count &lt; click_count * 0.1
+            GROUP BY stat_date
+        )
+        SELECT
+            b.stat_date,
+            b.account_id,
+            b.cost,
+            b.view_count,
+            b.click_count,
+            b.register_count,
+            b.ctr,
+            b.cvr,
+            t.total_cost,
+            IFNULL(l.low_cvr_cost, 0) AS low_cvr_cost,
+            CASE
+                WHEN t.total_cost &gt; 0 THEN ROUND(IFNULL(l.low_cvr_cost, 0) / t.total_cost, 6)
+                ELSE 0
+            END AS low_cvr_cost_ratio
+        FROM daily_base b
+                 JOIN daily_total t ON b.stat_date = t.stat_date
+                 LEFT JOIN low_cvr_cost l ON b.stat_date = l.stat_date
+        ORDER BY b.stat_date, b.account_id
+    </select>
+
+    <select id="selectCostOrderDetails"
+            resultType="com.zwz.tencentadvertisement.domain.dto.CostOrderDetailRow">
+        WITH cost_30 AS (
+            SELECT stat_date AS cost_date, account_id, cost
+            FROM ad_account_daily_stats
+            WHERE stat_date &gt;= CURDATE() - INTERVAL 30 DAY
+        ),
+        register_30 AS (
+            SELECT open_id, account_id, DATE(register_time) AS register_date
+            FROM user_register
+            WHERE register_time &gt;= CURDATE() - INTERVAL 30 DAY
+        ),
+        order_agg AS (
+            SELECT
+                r.account_id,
+                r.register_date,
+                DATE(o.order_time) AS order_date,
+                COUNT(*) AS order_count,
+                COUNT(DISTINCT o.open_id) AS order_user_count,
+                SUM(o.order_amount) AS amount
+            FROM register_30 r
+                     JOIN user_order o ON r.open_id = o.open_id
+                AND o.order_time &gt;= r.register_date
+            GROUP BY r.account_id, r.register_date, DATE(o.order_time)
+        )
+        SELECT
+            c.cost_date,
+            c.account_id,
+            c.cost,
+            oa.order_date,
+            oa.amount,
+            oa.order_count,
+            oa.order_user_count
+        FROM cost_30 c
+                 LEFT JOIN order_agg oa
+                           ON c.account_id = oa.account_id
+                               AND c.cost_date = oa.register_date
+        ORDER BY c.cost_date, c.account_id, oa.order_date
+    </select>
+
+</mapper>
+
